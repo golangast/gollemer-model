@@ -7,6 +7,11 @@ lives in gollemer-brains, which imports this module.
 
 ## The packages
 
+These are layers 1 and 2 of the four-layer design gollemer-brains
+is built in — words, then the model. Layers 3 and 4 (the brain,
+meaning) live in gollemer-brains. Each package doc names its layer
+and points back here.
+
 - `tensor` — the Tensor type and its operations: the numbers everything
   else is built on.
 - `nn` — the layers: linear, attention, LSTM, norms, embeddings, experts.
