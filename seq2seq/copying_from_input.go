@@ -16,7 +16,7 @@ package seq2seq
 // and p_gen is a learned scalar gate over [decoder state;
 // attention context]. The mixture is the trained output
 // distribution itself — gradients flow through p_gen, the
-// attention scores, and both branches (see train_ptrgen.go and
+// attention scores, and both branches (see train_copying_from_input.go and
 // ptrGenBackward). This is not the CopyGate in copy.go (an
 // additive logit bias over the decoder's own history) and not
 // an eval-time mask: at inference the model sees only the input

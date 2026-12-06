@@ -30,7 +30,7 @@ type Decoder struct {
 	// answers. Nil disables it.
 	EncoderCopy *CopyGate
 	// PtrGen is the pointer-generator head over the encoder's input
-	// positions (see ptrgen.go). Set only for the speccopy domain;
+	// positions (see copying_from_input.go). Set only for the speccopy domain;
 	// nil elsewhere, and training and prediction then use the
 	// baseline paths, so old checkpoints stay valid.
 	PtrGen *PointerGen

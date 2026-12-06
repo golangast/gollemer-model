@@ -8,7 +8,7 @@ package seq2seq
 //
 //  1. No MoE: the decoder state feeds the output projection directly.
 //  2. The loss is the negative log of the MIXTURE probability of each
-//     target token (see ptrgen.go), not a softmax cross-entropy over
+//     target token (see copying_from_input.go), not a softmax cross-entropy over
 //     logits. The mixture's backward is closed-form per step and
 //     produces three gradient streams: into the logits (routed through
 //     the output projection as usual), into the decoder state, and

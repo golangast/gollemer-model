@@ -2,6 +2,9 @@
 // model knows, the number it goes by, and the special
 // tokens (BOS, EOS, unknown).
 //
+// New here? This folder's README tours every file in plain
+// words and says which ones to skip.
+//
 // Layer 1 of 4 (words) — see the repository map in the README.
 
 package vocab

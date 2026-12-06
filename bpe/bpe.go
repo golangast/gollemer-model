@@ -21,6 +21,9 @@
 // sailing still has nothing to say about sailing, it just
 // has a way to spell the word.
 //
+// New here? This folder's README tours every file in plain
+// words and says which ones to skip.
+//
 // Layer 1 of 4 (words) — see the repository map in the README.
 package bpe
 

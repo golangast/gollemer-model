@@ -3,6 +3,9 @@
 // records its inputs and knows how to pass a gradient back
 // through itself.
 //
+// New here? This folder's README tours every file in plain
+// words and says which ones to skip.
+//
 // Layer 2 of 4 (the model) — see the repository map in the README.
 package tensor
 
