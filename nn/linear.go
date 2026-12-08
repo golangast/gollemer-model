@@ -67,17 +67,6 @@ func NewLinear(inputDim, outputDim int) (*Linear, error) {
 	return &Linear{Weights: weights, Biases: biases}, nil
 }
 
-// UpdateWeightsUnrolled replaces every weight with
-// updateFn(index, weight). The unroll argument is accepted for
-// the caller's convenience and not used.
-func (l *Linear) UpdateWeightsUnrolled(updateFn func(idx int, val float32) float32, unroll int) {
-	wi := newWeightIterator(l.Weights.Shape[0], l.Weights.Shape[1])
-	for wi.Next() {
-		idx := wi.GetIndex()
-		l.Weights.Data[idx] = updateFn(idx, l.Weights.Data[idx])
-	}
-}
-
 // Parameters returns all learnable parameters of the layer.
 func (l *Linear) Parameters() []*Tensor {
 	params := []*Tensor{l.Weights}

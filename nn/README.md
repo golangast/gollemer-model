@@ -31,30 +31,10 @@ knows its own backward pass.
   lines: this is how the decoder looks back at the question
   while it writes the answer.
 - `embedding.go` — turning word numbers into vectors (a word
-  becomes a list of numbers the layers can work with), and
-  marking each word's position in the line.
-- `feed_forward.go` — the small two-step layer that sits after
-  attention in every block: widen, switch, narrow.
+  becomes a list of numbers the layers can work with).
 - `experts.go` — a mixture of experts: several small layers
   side by side, with a router that picks the few best suited
   to each word instead of running all of them.
-- `graph_network.go` — layers for data shaped like a web of
-  connected things, where each thing learns from its
-  neighbours. Not on the chat model's path; it is here because
-  the kit is general.
-
-## The two norms (read this before they trip you)
-
-This folder holds **two different types with nearly the same
-name**. It trips everyone:
-
-- `layer_norm.go` — `LayerNorm`, the small one: it rescales
-  each row of numbers to a standard size.
-- `layer_normalization.go` — `LayerNormalization`, the fuller
-  one, built for rows as wide as the model itself.
-
-They are not interchangeable, and neither is a typo of the
-other.
 
 ## The small print
 

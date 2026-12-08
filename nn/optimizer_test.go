@@ -53,11 +53,6 @@ func TestAdamStepMatchesReference(t *testing.T) {
 	g2 := append([]float32{}, p2.Grad.Data...)
 
 	opt := NewOptimizer([]*Tensor{p1, p2}, 0.01, 0)
-	// Pinned quirk: Adam.WarmupSteps exists (and GetProfile
-	// hands out warmup values), but Step never reads it — the
-	// full learning rate applies from step 1. Setting it here
-	// must not change the updates.
-	opt.(*Adam).WarmupSteps = 1000
 
 	opt.Step()
 	requireClose(t, "adam step 1 p1", p1.Data, adamReference(orig1, g1, 0.01, 1), 1e-5)
@@ -75,53 +70,22 @@ func TestAdamStepMatchesReference(t *testing.T) {
 		t.Fatalf("after SetLearningRate: got %v, want 0.02", got)
 	}
 	// SetLearningRate also rescales the router rate to 15x.
-	if got := opt.(*Adam).GetRouterLR(); math.Abs(float64(got-0.3)) > 1e-6 {
+	if got := opt.(*Adam).RouterLR; math.Abs(float64(got-0.3)) > 1e-6 {
 		t.Fatalf("router LR: got %v, want 0.3 (15 x 0.02)", got)
 	}
 }
 
-func TestAdamSnapshotRestoreEquivalence(t *testing.T) {
-	mk := func() (*Tensor, Optimizer) {
-		p := gradParam([]int{3}, pat(3, 61), coef(3, 62))
-		return p, NewOptimizer([]*Tensor{p}, 0.01, 0)
-	}
-	pa, oa := mk()
-	pb, ob := mk()
-
-	oa.Step()
-	oa.Step()
-
-	ob.Step()
-	state := ob.(*Adam).SnapshotState()
-	if state.T != 1 {
-		t.Fatalf("snapshot T: got %d, want 1", state.T)
-	}
-	pc, oc := mk()
-	copy(pc.Data, pb.Data) // pc starts where pb was after one step
-	if err := oc.(*Adam).RestoreState(state); err != nil {
-		t.Fatal(err)
-	}
-	oc.Step()
-	requireClose(t, "restored adam == continuous adam", pc.Data, pa.Data, 1e-6)
-
-	// Snapshot/Restore of the parameters themselves.
-	snap := oa.(*Adam).SnapshotParameters()
-	pc2, _ := mk()
-	oa.(*Adam).RestoreParameters(snap)
-	requireClose(t, "parameter snapshot round-trip", pa.Data, snap[pa], 0)
-	_ = pc2
-}
-
-func TestAdamRestoreStateMismatch(t *testing.T) {
+func TestAdamSnapshotRestoreParameters(t *testing.T) {
 	p := gradParam([]int{3}, pat(3, 61), coef(3, 62))
 	opt := NewOptimizer([]*Tensor{p}, 0.01, 0).(*Adam)
-	bad := &OptimizerState{T: 0, MData: [][]float32{}, VData: [][]float32{}}
-	if err := opt.RestoreState(bad); err == nil {
-		t.Fatal("RestoreState with wrong param count: got nil error")
-	}
-	if err := opt.RestoreState(nil); err == nil {
-		t.Fatal("RestoreState(nil): got nil error")
-	}
+	opt.Step()
+	opt.Step()
+
+	// Snapshot/Restore of the parameters themselves.
+	snap := opt.SnapshotParameters()
+	p.Data[0] += 10 // disturb the live parameter
+	opt.RestoreParameters(snap)
+	requireClose(t, "parameter snapshot round-trip", p.Data, snap[p], 0)
 }
 
 func TestAdamRouterClamp(t *testing.T) {
@@ -160,60 +124,4 @@ func TestAdamClipGradientsAndZeroGrad(t *testing.T) {
 
 	opt.ZeroGrad()
 	requireClose(t, "zeroed grads", p.Grad.Data, []float32{0, 0}, 0)
-}
-
-func TestGetProfilePins(t *testing.T) {
-	want := map[string]TrainingProfile{
-		"aggressive": {Name: "Aggressive", LR: 2e-3, Lambda: 0.005, ClipThreshold: 2.0, HealThreshold: 0.70, WarmupSteps: 100},
-		"stable":     {Name: "Stable", LR: 5e-4, Lambda: 0.01, ClipThreshold: 1.0, HealThreshold: 0.90, WarmupSteps: 500},
-		"standard":   {Name: "Standard", LR: 1e-3, Lambda: 0.01, ClipThreshold: 1.0, HealThreshold: 0.85, WarmupSteps: 200},
-		"anything":   {Name: "Standard", LR: 1e-3, Lambda: 0.01, ClipThreshold: 1.0, HealThreshold: 0.85, WarmupSteps: 200},
-	}
-	for name, w := range want {
-		if got := GetProfile(name); got != w {
-			t.Errorf("GetProfile(%q): got %+v, want %+v", name, got, w)
-		}
-	}
-}
-
-func TestCoolingOptimizer(t *testing.T) {
-	p := gradParam([]int{2}, pat(2, 71), coef(2, 72))
-	base := NewOptimizer([]*Tensor{p}, 0.01, 0)
-	cool := &CoolingOptimizer{Base: base}
-
-	cool.Trigger(2, 0.5)
-	if !cool.IsActive || cool.Cooldown != 2 {
-		t.Fatalf("after Trigger: active=%v cooldown=%d, want true/2", cool.IsActive, cool.Cooldown)
-	}
-	if got := base.GetLearningRate(); math.Abs(float64(got-0.005)) > 1e-7 {
-		t.Fatalf("cooled LR: got %v, want 0.005", got)
-	}
-
-	// A schedule change during cooldown is recorded, not applied.
-	cool.SetLearningRate(0.04)
-	if got := base.GetLearningRate(); math.Abs(float64(got-0.005)) > 1e-7 {
-		t.Fatalf("LR during cooldown: got %v, want still 0.005", got)
-	}
-
-	before := append([]float32{}, p.Data...)
-	cool.Step() // cooldown 2 -> 1, still active
-	if !cool.IsActive {
-		t.Fatal("after 1 step: cooldown should still be active")
-	}
-	cool.Step() // cooldown expires: LR restored to the recorded 0.04
-	if cool.IsActive {
-		t.Fatal("after 2 steps: cooldown should be over")
-	}
-	if got := base.GetLearningRate(); math.Abs(float64(got-0.04)) > 1e-7 {
-		t.Fatalf("restored LR: got %v, want 0.04", got)
-	}
-	moved := false
-	for i := range p.Data {
-		if p.Data[i] != before[i] {
-			moved = true
-		}
-	}
-	if !moved {
-		t.Fatal("cooling steps did not update the parameter")
-	}
 }

@@ -443,47 +443,6 @@ func (l *LSTM) GetInputGrad() *Tensor {
 	return nil
 }
 
-// GetCellState returns the cell state of one layer at one
-// timestep of the last sequence Forward, or nil if the
-// indices are out of range.
-func (l *LSTM) GetCellState(layer, timestep int) *Tensor {
-	if layer < 0 || layer >= l.NumLayers || l.timeStepCells == nil || timestep < 0 || timestep >= len(l.timeStepCells[0]) {
-		return nil
-	}
-	return l.timeStepCells[layer][timestep].ct
-}
-
-// SetCellState installs hidden and cell as the previous state
-// of every layer's cell, for single-step use.
-func (l *LSTM) SetCellState(hidden, cell *Tensor) {
-	for i := 0; i < l.NumLayers; i++ {
-		l.Cells[i][0].PrevHidden = hidden
-		l.Cells[i][0].PrevCell = cell
-	}
-}
-
-// BackwardStep backpropagates through all layers at one
-// timestep of the last sequence Forward.
-func (l *LSTM) BackwardStep(gradH, gradC *Tensor, timestep int) error {
-	if l.timeStepCells == nil || timestep < 0 || timestep >= len(l.timeStepCells[0]) {
-		return fmt.Errorf("invalid timestep for BackwardStep")
-	}
-
-	currentGradH := gradH
-	currentGradC := gradC
-
-	for layer := l.NumLayers - 1; layer >= 0; layer-- {
-		cell := l.timeStepCells[layer][timestep]
-		err := cell.Backward(currentGradH, currentGradC)
-		if err != nil {
-			return err
-		}
-		currentGradH = cell.InputTensor.Grad
-		currentGradC = cell.PrevCell.Grad
-	}
-	return nil
-}
-
 // GetPrevHiddenGrad returns the previous-hidden gradient of
 // the first layer's first timestep cell, or nil.
 func (l *LSTM) GetPrevHiddenGrad() *Tensor {

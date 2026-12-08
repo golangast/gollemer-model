@@ -35,7 +35,6 @@ type MultiHeadCrossAttention struct {
 	KeyLinear                   *Linear
 	ValueLinear                 *Linear
 	OutputLinear                *Linear
-	Wo                          *Linear // Appears to duplicate OutputLinear; unused by Forward and Backward.
 }
 
 func (m *MultiHeadCrossAttention) Query() *Tensor { return m.queryTensor }
