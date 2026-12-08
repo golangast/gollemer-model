@@ -11,6 +11,8 @@ Forward is guessing. Backward is blaming. The update is a nudge.
 This whole repository is those three moves, at bigger and bigger
 sizes.
 
+New here? [START_HERE.md](START_HERE.md) walks the whole system in six chapters, in reading order.
+
 ## The whole thing in five ideas
 
 **1. A tensor is a box of numbers that remembers what made it.**
@@ -72,6 +74,9 @@ go run ./examples/01_one_weight_learns   # one weight: guess, blame, nudge
 go run ./examples/02_a_layer_learns      # a layer: the same, as a reusable part
 go run ./examples/03_words_to_numbers    # words become numbers (vocab, tokenizer, bpe)
 go run ./examples/04_encoder_decoder     # the whole model, taught three answers
+go run ./examples/05_attention_looks     # attention: who listens to whom, printed
+go run ./examples/06_backward_does_the_blaming  # blame down two roads, adding up
+go run ./examples/07_watch_it_learn      # one answer, watched while it forms
 ```
 
 ## Read the code in this order
