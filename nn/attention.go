@@ -8,6 +8,75 @@ import (
 	. "github.com/golangast/gollemer-model/tensor"
 )
 
+// The idea.
+//
+// A word on its own does not say much. In "the dog chased the
+// cat", what "chased" means depends on the dog and the cat
+// around it. Attention is how a word finds that out: every word
+// looks at every other word and decides how much to listen to
+// each one. The listening is a set of shares — this word takes
+// 50% of its meaning from that one, 30% from another — and the
+// shares are learned, not written down anywhere. Training nudges
+// the layer toward listening that makes the guesses better.
+//
+// The words used here, in plain terms:
+//
+//   - query — the question a word asks: "who here matters
+//     to me?" Every word makes one from its own numbers.
+//   - key — the label a word wears: "this is what I am about."
+//     A question is compared against every label.
+//   - value — the content a word shares: what it actually
+//     hands over once someone listens to it.
+//   - head — one listener. A head is a small attention run over
+//     a slice of the numbers, free to care about one kind of
+//     thing — one head might track who did the action, another
+//     what it was done to. The layer runs several heads side by
+//     side and mixes their answers.
+//   - mask — a list of pairs that may not listen: a word being
+//     written may not peek at words that come after it. Masked
+//     scores are pushed far down before the shares are made, so
+//     their share comes out as nothing.
+//
+// Forward is eight steps:
+//
+//  1. Make three copies of the input: a question, a label and
+//     the content for every word (the Q, K and V projections).
+//  2. Split each copy into heads: every head gets a slice of
+//     every word's numbers.
+//  3. Score the matches: every question against every label.
+//     One grid of scores per head — a row per word, a score
+//     for every word it could listen to.
+//  4. Shrink the scores, so big numbers cannot shout down
+//     the rest.
+//  5. Apply the mask, for the pairs that may not listen.
+//  6. Turn each row of scores into shares that add up to 1.
+//     These are the attention weights: who listens to whom,
+//     and by how much.
+//  7. Mix the content: every word takes the blend of all the
+//     words' content, weighted by its shares.
+//  8. Join the heads back into one row per word and run one
+//     last projection. That is the layer's answer.
+//
+// The same thing at the smallest size that shows it: 3 words,
+// 4 numbers per word, 2 heads — so each head works with 2
+// numbers per word. Shapes only; rung 05 of the examples
+// (examples/05_attention_looks) runs exactly this and prints
+// the shares it makes.
+//
+//	input            [1, 3, 4]   3 words, 4 numbers each
+//	questions,       [1, 3, 4]   step 1: three copies
+//	labels, content
+//	... per head     [1, 2, 3, 2] step 2: 2 heads, 2 numbers each
+//	scores           [1, 2, 3, 3] step 3: each word vs each word
+//	shares           [1, 2, 3, 3] step 6: every row adds up to 1
+//	blended content  [1, 2, 3, 2] step 7: still per head
+//	output           [1, 3, 4]   step 8: heads joined, projected
+//
+// In this file the input plays all three parts — it is its own
+// questions, labels and content. That is self-attention. The
+// sibling in cross_attention.go takes the questions from one
+// line of words and the labels and content from another.
+//
 // MultiHeadAttention is a multi-head self-attention layer:
 // the input serves as query, key and value alike.
 type MultiHeadAttention struct {
@@ -146,6 +215,14 @@ func (mha *MultiHeadAttention) ClearState() {
 // output, after the final linear — back through the output
 // projection, the value multiply, the softmax, the score
 // scaling and the Q·Kᵀ multiply, in that order.
+//
+// Read it as Forward walked backwards: blame leaves by the
+// door it came in. The numbered sections undo the steps from
+// the top of this file in reverse — the output projection
+// (step 8), the mixing (7), the softmax (6), the shrinking
+// (4) and the scoring (3), then the splitting and the three
+// copies (2 and 1). Step 5, the mask, needs no undoing: the
+// mask is not learned, so blame passes through it untouched.
 func (mha *MultiHeadAttention) Backward(grad *Tensor) error {
 	if grad == nil || grad.Data == nil {
 		return nil
@@ -172,7 +249,8 @@ func (mha *MultiHeadAttention) Backward(grad *Tensor) error {
 	numHeads := mha.NumHeads
 	depth := mha.Depth
 
-	// 1. Gradient w.r.t. the output projection's input:
+	// 1. Undo step 8, the output projection. Gradient w.r.t.
+	//    its input:
 	//    grad·Weightsᵀ, reshaped [b, s, dim] -> [b, s, heads, depth]
 	//    -> [b, heads, s, depth].
 	weightsT, wtErr := mha.OutputLinear.Weights.Transpose(0, 1)
@@ -205,7 +283,8 @@ func (mha *MultiHeadAttention) Backward(grad *Tensor) error {
 	gradContext3D.Release()
 	gradReshaped.Release()
 
-	// 2. Through the attentionWeights·V multiply.
+	// 2. Undo step 7, the mixing: through the
+	//    attentionWeights·V multiply.
 	vTransposed, _ := mha.v.Transpose(2, 3)
 	gradAttentionWeights, _ := gradBeforeConcat.MatMul(vTransposed)
 	vTransposed.Release()
@@ -232,8 +311,8 @@ func (mha *MultiHeadAttention) Backward(grad *Tensor) error {
 	}
 	gradV_per_head.Release()
 
-	// 3. Through the softmax: dL/dS[i] = P[i]·(dL/dP[i] − dot(dL/dP, P)),
-	// one row at a time.
+	// 3. Undo step 6, the softmax: dL/dS[i] = P[i]·(dL/dP[i] −
+	// dot(dL/dP, P)), one row at a time.
 	var gradAttentionScores *Tensor
 	{
 		attScoresShape := mha.attentionWeights.Shape // [b, h, s, s]
@@ -257,13 +336,15 @@ func (mha *MultiHeadAttention) Backward(grad *Tensor) error {
 	}
 	gradAttentionWeights.Release()
 
-	// 4. Through the 1/sqrt(HeadDim) scaling.
+	// 4. Undo step 4, the shrinking: through the
+	//    1/sqrt(HeadDim) scaling.
 	scale := float32(1.0 / math.Sqrt(float64(mha.HeadDim)))
 	scaledGradScoresData := make([]float32, len(gradAttentionScores.Data))
 	MulScalar(gradAttentionScores.Data, scale, scaledGradScoresData)
 	gradAttentionScores = NewTensor(gradAttentionScores.Shape, scaledGradScoresData, false)
 
-	// 5. Through the Q·Kᵀ multiply. When K was stored flat —
+	// 5. Undo step 3, the scoring: through the Q·Kᵀ multiply.
+	// When K was stored flat —
 	// [batch, dim] against a [batch, N, N] or [batch, 1, N, N]
 	// score gradient — broadcast it over the sequence (and
 	// heads) first so the shapes line up.
@@ -378,8 +459,9 @@ func (mha *MultiHeadAttention) Backward(grad *Tensor) error {
 		safeAccumulate(mha.k.Grad.Data, gradK_per_head.Data)
 	}
 
-	// 6. Merge the per-head gradients ([b, h, s, d] -> [b, s, dim])
-	// and hand them to the projection layers.
+	// 6. Undo steps 2 and 1: merge the per-head gradients
+	// ([b, h, s, d] -> [b, s, dim]) and hand them to the
+	// projection layers, which blame the input from there.
 	if mha.q.Grad != nil {
 		qGradTransposed, _ := mha.q.Grad.Transpose(1, 2)
 		gradQCombined, _ := qGradTransposed.Reshape([]int{batchSize, seqLength, dimModel})
@@ -413,7 +495,9 @@ func (mha *MultiHeadAttention) Backward(grad *Tensor) error {
 // Forward runs self-attention over a single input of shape
 // [batch, seqLength, DimModel]: the input is query, key and
 // value at once, and its Mask, if set, is added to the scores
-// before the softmax. The intermediates are saved for Backward.
+// before the softmax. The eight steps are the ones told at
+// the top of this file; the banners below match them. The
+// intermediates are saved for Backward.
 func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 	if len(inputs) != 1 {
 		return nil, fmt.Errorf("MultiHeadAttention.Forward expects 1 input, got %d", len(inputs))
@@ -430,7 +514,8 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 	qSeqLength := query.Shape[1]
 	kvSeqLength := key.Shape[1]
 
-	// Project to Q, K, V.
+	// Step 1 — make the three copies: every word writes a
+	// question, a label and its content (Q, K and V).
 	q, err := mha.QueryLinear.Forward(query)
 	if err != nil {
 		return nil, fmt.Errorf("multihead attention query linear failed: %w", err)
@@ -444,7 +529,7 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 		return nil, fmt.Errorf("multihead attention value linear failed: %w", err)
 	}
 
-	// Split each projection into heads:
+	// Step 2 — split each copy into heads:
 	// [batch, seq, dim] -> [batch, heads, seq, headDim].
 	qReshaped, err := q.Reshape([]int{batchSize, qSeqLength, mha.NumHeads, mha.HeadDim})
 	if err != nil {
@@ -479,7 +564,8 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 	}
 	mha.v = vTransposed
 
-	// Scores: Q·Kᵀ, with Kᵀ of shape [batch, heads, headDim, kvSeq].
+	// Step 3 — score the matches: Q·Kᵀ, with Kᵀ of shape
+	// [batch, heads, headDim, kvSeq].
 	kT_Transposed, err := kTransposed.Transpose(2, 3)
 	if err != nil {
 		return nil, fmt.Errorf("failed to transpose key tensor for multiplication: %w", err)
@@ -496,7 +582,8 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 	}
 	mha.attentionScores = attentionScores
 
-	// Scale by 1/sqrt(headDim).
+	// Step 4 — shrink the scores by 1/sqrt(headDim), so big
+	// numbers cannot shout down the rest.
 	scale := float32(1.0 / math.Sqrt(float64(mha.HeadDim)))
 	scaledAttentionScores, err := attentionScores.MulScalar(scale)
 	if err != nil {
@@ -508,8 +595,9 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 		}
 	}
 
-	// Add the mask, if any: masked positions carry large
-	// negative values, so the softmax gives them no weight.
+	// Step 5 — apply the mask, if any: masked positions carry
+	// large negative values, so the softmax below gives them
+	// no weight.
 	if mask != nil {
 		maskedAttentionScores, err := scaledAttentionScores.AddWithBroadcast(mask)
 		if err != nil {
@@ -518,14 +606,17 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 		scaledAttentionScores = maskedAttentionScores
 	}
 
-	// Softmax along the last dimension gives the attention weights.
+	// Step 6 — softmax along the last dimension turns each
+	// row of scores into shares that add up to 1: the
+	// attention weights.
 	attentionWeights, err := scaledAttentionScores.Softmax(len(scaledAttentionScores.Shape) - 1)
 	if err != nil {
 		return nil, fmt.Errorf("failed to apply softmax to attention scores: %w", err)
 	}
 	mha.attentionWeights = attentionWeights
 
-	// Weigh the values: weights·V.
+	// Step 7 — mix the content: every word takes the blend of
+	// all words' values, weighted by its shares (weights·V).
 	contextLayer, err := attentionWeights.MatMul(vTransposed)
 	if err != nil {
 		return nil, fmt.Errorf("failed to calculate context layer (Attention@V): %w", err)
@@ -533,8 +624,8 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 
 	mha.attentionOutputBeforeConcat = contextLayer
 
-	// Concatenate the heads back to [batch, qSeq, DimModel] and
-	// run the output projection.
+	// Step 8 — join the heads back to [batch, qSeq, DimModel]
+	// and run the output projection.
 	contextLayerTransposed, err := contextLayer.Transpose(1, 2)
 	if err != nil {
 		return nil, fmt.Errorf("failed to transpose context layer: %w", err)
@@ -565,6 +656,15 @@ func (mha *MultiHeadAttention) Forward(inputs ...*Tensor) (*Tensor, error) {
 	mha.attentionOutput = output
 
 	return output, nil
+}
+
+// GetAttentionWeights returns the shares the last Forward
+// made — step 6's weights, [batch, heads, seq, seq] — or nil
+// before the first Forward. The cross-attention layer has
+// the same getter; this one was missing, and without it the
+// listening is invisible from outside the package.
+func (mha *MultiHeadAttention) GetAttentionWeights() *Tensor {
+	return mha.attentionWeights
 }
 
 // Inputs returns the stored input tensor, or nothing.
