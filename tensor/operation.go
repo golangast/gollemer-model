@@ -7,6 +7,42 @@ import (
 	"sync"
 )
 
+// The idea.
+//
+// An operation is a small remembered deed. When a method
+// like Add or Mul runs and its result needs gradients, it
+// does its sums and then leaves a record on the box it
+// made: this operation, done from these boxes. The record
+// is the link Backward walks — the walk itself is told in
+// tensor.go.
+//
+// The words used here, in plain terms:
+//
+//   - operation — the record itself. The Operation
+//     interface in tensor.go asks every record for the
+//     same two things, below.
+//   - inputs — the boxes the deed was done from, which
+//     the record simply holds: AddOperation holds A and
+//     B, the two boxes that were added.
+//   - backward (one step) — the record's own blame rule:
+//     given the blame on the box it made, work out each
+//     input's share and add it into that input's Grad.
+//
+// The shares are the one small piece of sums each
+// operation owns. Addition caused its result through both
+// inputs alike, so Add's Backward hands the incoming
+// blame to both, unchanged. Multiplication leans on the
+// other input's numbers, so Mul's Backward multiplies the
+// blame by them. Every other operation — MatMul, Softmax,
+// Reshape, the rest — is the same shape: one record per
+// method, in the file beside that method, holding its
+// inputs and its one blame rule.
+//
+// No record decides the order of the walk, and no record
+// talks to the next one. Tensor.Backward lines the
+// records up; each record only has to be honest about
+// its own one step.
+
 // An EmbeddingLookupOperation is an embedding lookup recorded
 // for the backward pass.
 type EmbeddingLookupOperation struct {

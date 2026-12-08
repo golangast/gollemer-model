@@ -16,6 +16,75 @@ import (
 	"math"
 )
 
+// The idea.
+//
+// A tensor is a box of numbers that remembers what made it.
+// The numbers are the guess work: a weight, a word turned
+// into numbers, a prediction. The memory is one line long —
+// which operation made this box, and from which boxes —
+// but every box carries it, so the boxes form a chain back
+// to the ones nobody made: the inputs and the weights.
+// That chain is the whole trick. When a guess turns out
+// wrong, the chain can be walked backwards and each box's
+// share of the blame worked out on the way. Nobody works
+// out a gradient by hand. That is autograd.
+//
+// The words used here, in plain terms:
+//
+//   - tensor — the box itself: its numbers (Data), held as
+//     one flat row, and its Shape, which says how the row
+//     folds into rows, grids, or bigger stacks.
+//   - shape — the size along each direction: [2] is two
+//     numbers in a row, [2, 3] is 2 rows of 3.
+//   - gradient — a box's share of the blame, called Grad
+//     in the code. It has the same shape as the box it
+//     blames: one blame number per number in the box.
+//   - leaf — a box no operation made: an input, or a
+//     weight the training nudges. A leaf has no Creator,
+//     so the backward walk stops there — and its Grad is
+//     the answer training was after.
+//   - creator / operation — the memory. Creator is the
+//     operation that made this box, recorded on it when
+//     the result needs gradients. Operations themselves
+//     are told in operation.go.
+//
+// Backward, on a tensor, is five steps:
+//
+//  1. Collect the chain: start from this tensor and follow
+//     each Creator to its inputs, and theirs in turn,
+//     noting every tensor reached, once each.
+//  2. Put the collected tensors in order, by reversing
+//     the list the walk made.
+//  3. Give every tensor in the list a Grad of zeros, if
+//     it does not have one yet.
+//  4. Seed the blame: copy the gradient handed to
+//     Backward into this tensor's own Grad.
+//  5. Walk the list from the end back to the start. Each
+//     tensor with a Creator hands its Grad to that
+//     operation, which adds blame into its inputs' Grad —
+//     in proportion to how much each input caused the
+//     result. Leaves have no Creator, so nothing hands
+//     blame past them.
+//
+// The same thing at the smallest size that shows it: two
+// boxes of 2 numbers, multiplied together. Shapes only;
+// the blame rule for this one operation is in
+// elementwise.go, beside Mul.
+//
+//	input, weight   [2]   two leaves: no Creator
+//	product         [2]   made by Mul; its Creator
+//	                      remembers both leaves
+//	Backward(grad)  [2]   one blame number per product
+//	                      number, handed in
+//	input.Grad,     [2]   each leaf's share, added
+//	weight.Grad           into its Grad by the operation
+//
+// A tensor used twice is blamed twice and the shares add:
+// operations add into Grad, they do not replace it. That
+// is why step 3 only fills in a Grad that is missing, and
+// why ZeroGrad exists — a fresh round of blame starts by
+// clearing the old.
+
 // A Device is the hardware a tensor's data resides on.
 type Device int
 
@@ -308,6 +377,8 @@ func getCoords(flatIndex int, shape, strides []int) []int {
 
 // Backward performs backpropagation starting from this tensor.
 func (t *Tensor) Backward(grad *Tensor) error {
+	// Step 1 — collect the chain: follow each Creator to
+	// its inputs, and theirs in turn, once each.
 	topo := []*Tensor{}
 	visited := map[*Tensor]bool{}
 	stack := []*Tensor{}
@@ -333,23 +404,31 @@ func (t *Tensor) Backward(grad *Tensor) error {
 		topo = append(topo, v)
 	}
 
+	// Step 2 — put the collected tensors in order.
 	// The DFS above collects the order backwards; reverse it.
 	for i, j := 0, len(topo)-1; i < j; i, j = i+1, j-1 {
 		topo[i], topo[j] = topo[j], topo[i]
 	}
 
+	// Step 3 — give every tensor in the list a Grad of
+	// zeros, if it does not have one yet.
 	for _, v := range topo {
 		if v.Grad == nil {
 			v.Grad = NewTensor(v.Shape, make([]float32, len(v.Data)), false)
 		}
 	}
 
+	// Step 4 — seed the blame.
 	// Seed the output's gradient with the incoming one.
 	if t.Grad == nil {
 		t.Grad = NewTensor(t.Shape, make([]float32, len(t.Data)), false)
 	}
 	copy(t.Grad.Data, grad.Data)
 
+	// Step 5 — walk the list from the end back to the
+	// start: each Creator hands its tensor's blame on to
+	// its inputs. Leaves have no Creator, so the walk
+	// ends there.
 	for i := len(topo) - 1; i >= 0; i-- {
 		v := topo[i]
 		if v.Creator != nil {
