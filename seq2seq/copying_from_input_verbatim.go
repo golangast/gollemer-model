@@ -1,5 +1,10 @@
 package seq2seq
 
+// This file is verbatim decoding: mechanism 3 of the three
+// copying mechanisms — keeping the input's own spelling for
+// copied words at answer time. The shared idea, and how the
+// three differ, is at the top of copying_from_input.go.
+
 // Verbatim decoding for the pointer-generator: PredictPtrGen
 // with the output kept as surface words from the user's own
 // input wherever the copy branch did the work.

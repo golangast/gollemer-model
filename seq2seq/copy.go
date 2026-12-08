@@ -1,5 +1,10 @@
 package seq2seq
 
+// This file is the copy gate: mechanism 1 of the three copying
+// mechanisms — an attention bias toward words already present.
+// The shared idea, and how the three differ, is at the top of
+// copying_from_input.go.
+
 // A minimal pointer/copy mechanism over the decoder's own output
 // history. The tiny decoder must regenerate identifier tokens
 // (the accumulator `total` in a sum loop) from its LSTM state

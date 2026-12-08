@@ -11,6 +11,88 @@ import (
 	"github.com/golangast/gollemer-model/vocab"
 )
 
+// The idea.
+//
+// This is the whole machine on one page. A Seq2Seq — a
+// sequence-to-sequence model — takes a line of words and writes
+// a different line of words back: a question in, an answer out.
+// Two stacks of layers split the work. The encoder reads the
+// input line and squeezes it into a summary. The decoder starts
+// from that summary and writes the output line one word at a
+// time. Neither stack ever sees a word: by the time a line
+// reaches them it is a row of numbers, one number per word, and
+// the line the decoder writes comes out as numbers too.
+//
+// The words used here, in plain terms:
+//
+//   - vocabulary — a word list with a number for each word.
+//     This model keeps two sizes: the input vocabulary counts
+//     the words the encoder may read, the output vocabulary
+//     the words the decoder may write. They can be the same
+//     list, but the code never assumes it.
+//   - tokenizer — the translator between text and numbers. On
+//     the way in it cuts a line of text into pieces and looks
+//     up each piece's number; the output vocabulary turns the
+//     decoder's numbers back into words on the way out. The
+//     tokenizer is passed in, never saved — see Load.
+//   - hidden state and cell state — the running summary. The
+//     encoder's LSTM carries both from word to word as it
+//     reads; whatever they hold after the last word is the
+//     summary the decoder starts from.
+//   - BOS and EOS — two special numbers in the output list:
+//     BOS ("begin") sits at the front of every answer and
+//     tells the decoder to start; EOS ("end") sits at the back
+//     and teaches the decoder when to stop.
+//   - teacher forcing — how Forward trains. At each step the
+//     decoder is fed the real next word from the answer, not
+//     its own guess, so every step practices "given the line
+//     so far, what comes next?"
+//
+// A line's trip through Forward, in five steps:
+//
+//  1. Numbers in. The input line arrives as word numbers,
+//     [batch, input length]; the answer arrives the same way,
+//     wearing BOS at the front and EOS at the back.
+//  2. The encoder reads. It returns two things: its per-word
+//     states (kept aside for the decoder's glances back and
+//     the copy mechanisms) and the final hidden and cell —
+//     the summary.
+//  3. The summary changes hands. The decoder's hidden and
+//     cell start as exact copies of the encoder's final pair.
+//  4. The decoder writes, one step per answer word. Step t is
+//     fed answer word t (teacher forcing) and scores every
+//     output word as the guess for word t+1. Each step's
+//     hidden and cell carry into the next step.
+//  5. The steps are stacked. The per-step scores are joined
+//     into one box, [batch, answer length - 1, output vocab],
+//     and returned for the loss to judge.
+//
+// The same trip at the smallest size that shows it: one line
+// in, "how are you" (3 words), an answer of 3 words wearing
+// BOS and EOS (5 numbers). Shapes only — H is the hidden size,
+// V the output vocabulary size.
+//
+//	input numbers    [1, 3]      the line, one number per word
+//	answer numbers   [1, 5]      BOS + 3 words + EOS
+//	encoder states   [1, 3, H]   step 2: one state per word
+//	summary          [1, H]      step 2: hidden, and cell alike
+//	step scores      [1, 1, V]   step 4: one box per step
+//	all scores       [1, 4, V]   step 5: 4 steps, stacked
+//
+// When the model answers for real there is no answer to feed
+// it, so prediction (predict.go) feeds the decoder its own
+// previous pick instead, starting from BOS, until it picks
+// EOS or runs out of room. Forward above is the training
+// version of the same loop.
+//
+// Saving and loading: Save copies the live model into its
+// twin, SerializableSeq2Seq — same encoder, decoder, output
+// vocabulary, hidden size and exact-match map, and nothing
+// else — and writes the twin to a file with gob. Load reads
+// the twin back and rebuilds a Seq2Seq around it, taking the
+// tokenizer from the caller, because the tokenizer is not
+// part of what is saved.
+
 // SerializableSeq2Seq is a struct for saving and loading the model.
 type SerializableSeq2Seq struct {
 	Encoder     *Encoder
@@ -92,12 +174,14 @@ func (m *Seq2Seq) Forward(inputIDs, targetIDs *tensor.Tensor) (*tensor.Tensor, e
 	}
 	outputVocabSize := m.OutputVocab.Size()
 
+	// Step 2: the encoder reads the input line.
 	encoderOutputs, encoderHidden, encoderCell, err := m.Encoder.ForwardWithOutputs(inputIDs)
 	if err != nil {
 		return nil, fmt.Errorf("seq2seq encoder forward failed: %w", err)
 	}
 
 	stepOutputs := make([]*tensor.Tensor, 0, targetSeqLen-1)
+	// Step 3: the summary changes hands to the decoder.
 	decoderHidden := encoderHidden
 	decoderCell := encoderCell
 
@@ -122,6 +206,7 @@ func (m *Seq2Seq) Forward(inputIDs, targetIDs *tensor.Tensor) (*tensor.Tensor, e
 		}
 	}
 
+	// Step 4: the decoder writes, one step per answer word.
 	for t := 0; t < targetSeqLen-1; t++ {
 		decoderInputData := make([]float32, batchSize)
 		for b := 0; b < batchSize; b++ {
@@ -154,6 +239,7 @@ func (m *Seq2Seq) Forward(inputIDs, targetIDs *tensor.Tensor) (*tensor.Tensor, e
 		decoderCell = cell
 	}
 
+	// Step 5: stack the steps into one box of scores.
 	decoderOutputs, err := tensor.Concat(stepOutputs, 1)
 	if err != nil {
 		return nil, fmt.Errorf("seq2seq decoder output concat failed: %w", err)

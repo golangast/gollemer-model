@@ -7,6 +7,84 @@ import (
 	"github.com/golangast/gollemer-model/tensor"
 )
 
+// The idea.
+//
+// The decoder writes a line out, one word at a time. One call
+// to Forward writes nothing by itself: it takes in a single
+// word — the word just written, or the begin marker for the
+// very first step — and answers with a score for every word
+// that could come next. The caller picks a word from the
+// scores, feeds that word back in, and calls again. The line
+// is written by the loop around this file (model.go for
+// training, predict.go for real answers); this file is the
+// one step inside it.
+//
+// The words used here, in plain terms:
+//
+//   - hidden state and cell state — the decoder's own running
+//     note and longer memory, the same pair the encoder uses.
+//     Only the first step starts from the encoder's summary:
+//     the pair handed in then is replaced, step by step, by
+//     the decoder's own. The summary steers the start of the
+//     line, not every word of it.
+//   - logits — the scores. One per word in the output
+//     vocabulary, bigger meaning "this word fits next, as far
+//     as the model can tell." Picking the biggest is one way
+//     to choose; the scores themselves are all this file
+//     returns.
+//   - cross-attention — a glance back. The decoder's current
+//     state asks a question of the encoder's per-word states
+//     and takes a blend of them as an answer, so a word being
+//     written can lean on the input words it is about. (The
+//     idea block in nn/attention.go covers how the glance
+//     itself works.)
+//   - mixture of experts (MoE) — a small panel of specialist
+//     layers. A gate picks the few whose say counts for this
+//     step, and their blended say refines the state before it
+//     is scored. This decoder always runs it: 4 experts, the
+//     top 2 per step.
+//   - copy bias — an optional nudge to the scores toward words
+//     seen somewhere verbatim — words the decoder has already
+//     written (Copy), or words in the encoder's input
+//     (EncoderCopy) — so names and paths can survive the trip
+//     word for word instead of being re-guessed.
+//
+// One step, in six parts:
+//
+//  1. Look up the word it was fed: one row from the embedding
+//     table, as in the encoder.
+//  2. One LSTM step: the row, plus the hidden and cell handed
+//     in, become a new hidden and cell.
+//  3. The glance back — only if switched on. Plainly: the
+//     decoder this constructor builds does NOT use
+//     cross-attention. NewDecoder leaves CrossAttn nil, and a
+//     nil CrossAttn (or no encoder states handed in) skips
+//     this part entirely, exactly as the model ran before
+//     cross-attention existed. A caller switches it on per
+//     domain by setting the field. When it runs, what the
+//     glance returns is ADDED to the LSTM's state, not put in
+//     its place — the decoder keeps its own note and gains
+//     the grounding on top.
+//  4. The experts refine the state (the MoE above).
+//  5. One linear layer turns the refined state into the
+//     scores: one logit per output word.
+//  6. The copy biases — only if set. Copy and EncoderCopy are
+//     also nil unless a caller sets them, and with both nil
+//     the scores from step 5 are returned untouched.
+//
+// The step returns the scores plus the new hidden and cell,
+// which the caller hands straight back in with the next word.
+//
+// The same step at the smallest size that shows it: a batch
+// of one, a hidden size of 5, an output vocabulary of V words.
+// Shapes only.
+//
+//	word in         [1, 1]      the one word this step is fed
+//	its row         [1, 4]      step 1, at 4 numbers per row
+//	new hidden      [1, 5]      step 2: and cell alike
+//	glance in/out   [1, 1, 5]   step 3: the state as one "word"
+//	scores          [1, V]      step 5: one per writable word
+
 // Decoder is the decoder part of the Seq2Seq model.
 type Decoder struct {
 	Embedding *nn.Embedding
@@ -83,6 +161,7 @@ func (d *Decoder) Forward(inputTokenID *tensor.Tensor, hidden, cell *tensor.Tens
 // decoder runs exactly as before.
 func (d *Decoder) ForwardCopy(inputTokenID *tensor.Tensor, hidden, cell *tensor.Tensor, histStates [][][]float32, histTokens [][]int, encOut *tensor.Tensor, encInputIDs [][]int) (*tensor.Tensor, *tensor.Tensor, *tensor.Tensor, error) {
 	// inputTokenID: [batch_size, 1] (single token ID)
+	// Step 1: look up the fed word's row.
 	embedded, err := d.Embedding.Forward(inputTokenID)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("decoder embedding forward failed: %w", err)
@@ -95,6 +174,7 @@ func (d *Decoder) ForwardCopy(inputTokenID *tensor.Tensor, hidden, cell *tensor.
 		return nil, nil, nil, fmt.Errorf("decoder embedding reshape failed: %w", err)
 	}
 
+	// Step 2: one LSTM step.
 	// LSTM expects input [batch_size, input_size]
 	newHidden, newCell, err := d.LSTM.Forward(embeddedReshaped, hidden, cell)
 	if err != nil {
@@ -102,6 +182,7 @@ func (d *Decoder) ForwardCopy(inputTokenID *tensor.Tensor, hidden, cell *tensor.
 	}
 	// newHidden, newCell: [batch_size, hidden_dim]
 
+	// Step 3: the glance back, only when cross-attention is set.
 	// Cross-attention (inference): let the decoder look at the encoder's
 	// per-timestep outputs when generating this token. Query is the LSTM
 	// state reshaped to [B, 1, H]; key/value is encOut [B, enc_len, H].
@@ -126,6 +207,7 @@ func (d *Decoder) ForwardCopy(inputTokenID *tensor.Tensor, hidden, cell *tensor.
 		}
 	}
 
+	// Step 4: the experts refine the state.
 	// Mixture-of-experts: route the (possibly attended) LSTM state through
 	// the top-k experts before projecting to vocabulary logits.
 	moeOut, _, err := d.MoE.Forward(moeIn)
@@ -137,6 +219,7 @@ func (d *Decoder) ForwardCopy(inputTokenID *tensor.Tensor, hidden, cell *tensor.
 		return nil, nil, nil, fmt.Errorf("decoder MoE output reshape failed: %w", err)
 	}
 
+	// Step 5: score every output word.
 	// Apply linear layer to the MoE-refined state
 	prediction, err := d.Output.Forward(moeOut2D)
 	if err != nil {
@@ -144,6 +227,7 @@ func (d *Decoder) ForwardCopy(inputTokenID *tensor.Tensor, hidden, cell *tensor.
 	}
 	// prediction: [batch_size, output_vocab_size] (logits for next token)
 
+	// Step 6: the copy biases, only when set.
 	// Copy mechanism: bias the logits toward tokens the decoder has
 	// already emitted, so identifiers survive long-range dependencies.
 	if d.Copy != nil && len(histStates) > 0 {

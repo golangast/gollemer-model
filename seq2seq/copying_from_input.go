@@ -1,5 +1,56 @@
 package seq2seq
 
+// The idea.
+//
+// A generating model can only hand back words from its fixed
+// word list — the vocabulary it was given numbers for. That
+// is fine for words it can learn, and wrong for words whose
+// whole job is to be exact: a name, a file path, an
+// identifier, a phrase from the question itself. Those should
+// not be invented from the model's state; they should be
+// taken from the input, where they already sit, spelled as
+// written. Copying is pointing instead of generating: the
+// model puts some of its answer's weight on a position in
+// the input, and the word at that position is the word it
+// means.
+//
+// Three copying mechanisms live in this package:
+//
+//  1. The copy gate (copy.go). The model attends over a list
+//     of past states, scatters that attention onto the words
+//     those states stand for, and adds the result to the
+//     generation scores as a bias: words already present get
+//     a push, and words with no copy mass are pushed down by
+//     the same term. It runs in two places — over the
+//     decoder's own past states (words it has already said)
+//     and over the encoder's states (words the question
+//     said). One small learned gate decides how strong the
+//     push is.
+//  2. The pointer-generator (this file). Instead of a bias,
+//     the answer's distribution is a mix: some share from
+//     generating over the vocabulary, the rest from copying —
+//     the step's attention over the input positions,
+//     scattered onto the words sitting there. A learned gate
+//     decides the shares at every step, and the mix itself
+//     is what training scores (train_copying_from_input.go).
+//  3. Verbatim decoding (copying_from_input_verbatim.go and
+//     copying_from_input_verbatim_indexed.go). Not a new
+//     distribution — a rule at answer time for keeping the
+//     input's own spelling: when a copied word wins, hand
+//     back the word as the user typed it, case and all, and
+//     when the winner is the unknown word, hand back the
+//     input word the attention points at. The indexed form
+//     gives each distinct unknown word its own placeholder
+//     (unk1, unk2, and so on), so which unknown a copied
+//     word means is settled by the placeholder, not by an
+//     attention guess.
+//
+// The three are not one pipeline: the gate and the
+// pointer-generator are two different ways to score a copied
+// word, trained by two different passes, and verbatim
+// decoding sits on top of the pointer-generator at answer
+// time only.
+
 // Pointer-generator head over the encoder's input positions
 // (See et al. 2017). A plain decoder generates every output
 // token from a learned distribution over the vocabulary, and on

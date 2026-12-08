@@ -1,5 +1,10 @@
 package seq2seq
 
+// This file is the indexed form of verbatim decoding:
+// mechanism 3 of the three copying mechanisms, with a separate
+// placeholder per distinct unknown word. The shared idea, and
+// how the three differ, is at the top of copying_from_input.go.
+
 // Indexed-UNK verbatim decoding. Plain verbatim decoding has a
 // structural blindness: every out-of-vocabulary input word
 // encodes to the same UNK id, so a sentence carrying two unseen

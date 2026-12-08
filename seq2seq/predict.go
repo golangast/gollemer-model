@@ -1,5 +1,59 @@
 package seq2seq
 
+// The idea.
+//
+// Predicting is the guess with no lesson after it: no loss,
+// no blame, no nudge. The model reads a question once and
+// then writes an answer one word at a time, feeding each word
+// it picks back in as the next input, until it picks the end
+// marker or runs out of room (maxLen).
+//
+// The words used here, in plain terms:
+//
+//   - greedy — always take the single best-scoring word at
+//     each step and commit to it. Simple, and stuck with
+//     every early choice.
+//   - beam — a part-finished answer kept alive alongside a
+//     few others, each carrying a total score: the sum of
+//     the log-shares of the words chosen so far. A word that
+//     starts slightly worse can still win if what follows it
+//     scores much better.
+//   - trace — a record of the winning path: at each step the
+//     word picked, the runners-up, and which experts were
+//     consulted (the ThoughtTrace types in this file).
+//     Predict throws it away; PredictWithTrace returns it.
+//
+// Answering is three steps:
+//
+//  1. Read. The question is tidied (NormalizeQuery), turned
+//     into word numbers, and run through the encoder. The
+//     encoder's final hidden and cell state become the
+//     decoder's starting state — the summary it writes from.
+//  2. Write, one word at a time. Starting from the start
+//     marker, the decoder scores every word in the
+//     vocabulary; one is picked (see greedy and beam below),
+//     added to the answer, and fed back in for the next step.
+//  3. Stop. The answer ends when the end marker is picked or
+//     maxLen words have been written; the word numbers are
+//     then turned back into text.
+//
+// Two ways to pick in step 2. The plain loop in
+// PredictWithTrace is greedy, with two guards against a tiny
+// model looping: a word may not repeat the word before it,
+// and a pair of words already used may not be used again.
+// When BeamWidth is over 1, predictBeam (below) does the
+// picking instead: every live beam grows by its best few
+// words, the pool is cut back to BeamWidth by total score,
+// a beam that picks the end marker stops growing but stays
+// in the pool, and the winner is the best-scoring finished
+// beam — or the best live one if none finished. The same
+// two anti-loop guards apply inside each beam, against that
+// beam's own words.
+//
+// One shortcut sits in front of all of this: if the question
+// exactly matches a line in the model's ExactMap, that answer
+// is returned as written, and the model never runs.
+
 import (
 	"fmt"
 	"math"

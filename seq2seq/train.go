@@ -1,5 +1,73 @@
 package seq2seq
 
+// The idea.
+//
+// TrainBatch is one lesson. It runs the loop from the README —
+// guess, check, blame — over one batch of question and answer
+// pairs, and leaves the nudge to the caller: the caller's
+// optimizer clears old gradients before the batch and steps
+// the weights after it. Run this a few thousand times and the
+// guesses get good.
+//
+// The words used here, in plain terms:
+//
+//   - batch — a small group of pairs taught together. Their
+//     gradients are added up, so the lesson is the group's.
+//   - teacher forcing — the decoder is fed the right answer so
+//     far, not its own guesses, so every position is a lesson
+//     even when an early guess would have gone wrong.
+//   - loss — one number for how wrong the guess was: averaged
+//     over the answer positions that are not padding, how
+//     little of the score went to the right word.
+//   - gradient — the blame for one weight: a number saying how
+//     much that weight pushed the loss up. The Backward calls
+//     work these out; the optimizer turns them into the nudge.
+//
+// TrainBatch is three steps, plus the caller's fourth:
+//
+//  1. Guess. The encoder reads the whole question in one pass
+//     and its final state seeds the decoder. The decoder, fed
+//     the right answer shifted by one, scores every answer
+//     position at once: cross-attention lets it look back at
+//     the encoder's states, the experts refine its state, and
+//     the output layer turns that into one score per word in
+//     the vocabulary, per position — the logits, of shape
+//     [batch, steps, vocab size], where steps is the answer
+//     length minus one (the start marker is fed in, the end
+//     marker is a label, so one position is spent).
+//  2. Check. softmaxCrossEntropy (below) compares the scores
+//     with the right words and returns the loss — and the
+//     blame for the scores themselves. Two small extra losses
+//     ride along when their parts are present: one keeps the
+//     experts sharing the work, one rewards copy attention
+//     for pointing at the right input positions.
+//  3. Blame, chained by hand. Each layer's Backward is called
+//     in reverse order — output layer, experts, cross-
+//     attention, decoder LSTM, decoder embedding, then across
+//     the boundary into the encoder LSTM and embedding — and
+//     each call is handed the gradient it should start from.
+//     Where blame arrives by two routes (the cross-attention
+//     residual, the copy biases, the encoder's final state
+//     plus its per-position attention gradients) the routes
+//     are added together here, by hand.
+//  4. Nudge — not here. TrainBatch only fills in gradients
+//     and returns the loss; the caller's optimizer makes the
+//     weights move.
+//
+// Why by hand, when a tensor can walk its own graph
+// (Tensor.Backward)? That walk follows the operations a
+// tensor recorded as it was built. This pass is not built
+// that way: the loss is worked out directly on the scores'
+// numbers and hands back a bare gradient, the copy bias
+// edits the scores in place, and several layers keep their
+// own saved state for a Backward that takes more than the
+// one gradient the recorded walk passes — the LSTM takes
+// one for its hidden state and one for its cell — or that
+// returns a gradient, as the experts' does. There is no
+// single recorded graph from the loss back to the first
+// embedding for Tensor.Backward to walk, so this function
+// is the walk.
+
 // Real backpropagation-through-time training for the Seq2Seq model.
 //
 // The pre-existing Encoder.Forward / Decoder.Forward helpers run the LSTM one
@@ -55,7 +123,7 @@ func TrainBatch(m *Seq2Seq, inputIDs, targetIDs [][]int, padID int) (float32, er
 	vocabSize := m.OutputVocab.Size()
 	hiddenSize := m.HiddenDim
 
-	// ---- Encoder: single 3D pass so BPTT caches are populated. ----
+	// ---- Step 1, the guess (encoder half): single 3D pass so BPTT caches are populated. ----
 	encEmb, err := m.Encoder.Embedding.Forward(idsToTensor(inputIDs))
 	if err != nil {
 		return 0, fmt.Errorf("encoder embedding forward: %w", err)
@@ -76,7 +144,7 @@ func TrainBatch(m *Seq2Seq, inputIDs, targetIDs [][]int, padID int) (float32, er
 		return 0, fmt.Errorf("encoder final hidden reshape: %w", err)
 	}
 
-	// ---- Decoder: teacher forcing over the whole target in one 3D pass. ----
+	// ---- Step 1, the guess (decoder half): teacher forcing over the whole target in one 3D pass. ----
 	decInputIDs := make([][]int, batch)
 	labels := make([][]int, batch)
 	for b := range targetIDs {
@@ -169,7 +237,7 @@ func TrainBatch(m *Seq2Seq, inputIDs, targetIDs [][]int, padID int) (float32, er
 		}
 	}
 
-	// ---- Loss (mean cross-entropy over non-padding target tokens). ----
+	// ---- Step 2, the check: loss (mean cross-entropy over non-padding target tokens). ----
 	loss, dLogits, err := softmaxCrossEntropy(logits, labels, padID, vocabSize)
 	if err != nil {
 		return 0, err
@@ -216,7 +284,7 @@ func TrainBatch(m *Seq2Seq, inputIDs, targetIDs [][]int, padID int) (float32, er
 		}
 	}
 
-	// ---- Copy backward: propagate dLogits through the copy bias into the
+	// ---- Step 3, blame (the copy paths first): propagate dLogits through the copy bias into the
 	// gate parameters, the query states (moeOut) and the history states
 	// (decOut). Computed before Output.Backward; both only read dLogits.
 	var dMoeOutCopy, dDecOutCopy *tensor.Tensor
@@ -241,7 +309,7 @@ func TrainBatch(m *Seq2Seq, inputIDs, targetIDs [][]int, padID int) (float32, er
 		}
 	}
 
-	// ---- Encoder-side copy backward: dQuery accumulates into the moeOut
+	// ---- Step 3, blame (encoder-side copy): dQuery accumulates into the moeOut
 	// gradient (same query states as above); dHist accumulates into the
 	// encoder-output gradient (added to encOut.Grad alongside the
 	// cross-attention key/value gradients below).
@@ -335,7 +403,7 @@ func TrainBatch(m *Seq2Seq, inputIDs, targetIDs [][]int, padID int) (float32, er
 		}
 	}
 
-	// ---- Backward: decoder output -> MoE -> cross-attn -> decoder LSTM -> decoder embedding ... ----
+	// ---- Step 3, blame: decoder output -> MoE -> cross-attn -> decoder LSTM -> decoder embedding ... ----
 	if err := m.Decoder.Output.Backward(dLogits); err != nil {
 		return 0, fmt.Errorf("decoder output backward: %w", err)
 	}
@@ -402,7 +470,7 @@ func TrainBatch(m *Seq2Seq, inputIDs, targetIDs [][]int, padID int) (float32, er
 		return 0, fmt.Errorf("decoder embedding backward: %w", err)
 	}
 
-	// ---- ... across the boundary into the encoder.
+	// ---- Step 3, blame: ... across the boundary into the encoder.
 	// The encoder's final step seeds the decoder (dInitH), AND (with
 	// cross-attention) all steps receive gradient via the attention
 	// key/value path (encOut.Grad). Layout is batch-major: element (b,t)
