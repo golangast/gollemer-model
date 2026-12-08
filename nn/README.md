@@ -23,13 +23,15 @@ knows its own backward pass.
 - `lstm.go` — a stack of memory cells that reads a whole line
   in order, plus dropout (randomly muting cells during training
   so the rest don't get lazy).
-- `attention.go` — words listening to each other inside the
-  same line: every word looks at every other word and decides
-  how much to trust each one. Several listeners ("heads") at
-  once, each watching for a different kind of connection.
-- `cross_attention.go` — the same listening, but across two
-  lines: this is how the decoder looks back at the question
-  while it writes the answer.
+- `attention.go` — words listening to each other: every word
+  looks at every other word and decides how much to trust
+  each one. Several listeners ("heads") at once, each
+  watching for a different kind of connection. One shared
+  implementation serves both layers in the file:
+  self-attention (listening inside the same line) and
+  cross-attention (the decoder looking back at the question
+  while it writes the answer). The top of the file tells the
+  whole story in plain words before any code.
 - `embedding.go` — turning word numbers into vectors (a word
   becomes a list of numbers the layers can work with).
 - `experts.go` — a mixture of experts: several small layers
