@@ -13,14 +13,6 @@ var pinCellCt = []float32{-0.35350716, -0.32258353, -0.0070397183, 0.055899814}
 var pinLSTM3DOut = []float32{-0.30224133, -0.27082342, -0.2978461, -0.2514922, -0.24585226, -0.20624463}
 var pinLSTM3DCell = []float32{-0.4953574, -0.47352016}
 
-// Recorded analytic gradients for the candidate-affected
-// slices of the scenario below (see the finding in
-// TestLSTMCellForwardPinAndGradCheck).
-var pinCellGradWc = []float32{-0.053026985, 0.02341374, -0.035367608, 0.03179313, -0.01770823, 0.040172517, 0.15322706, -0.10540229, 0.17088643, -0.097022906}
-var pinCellGradBc = []float32{0.16053978, 0.07617627}
-var pinCellGradInput = []float32{0.048402518, 0.038008124, -0.0053975144, 0.013273462, 0.006854933, -0.0073803687}
-var pinCellGradPrevHidden = []float32{-0.00478008, -0.028100707, -0.01280157, -0.019897}
-
 // cellBase slices: Wf Wi Wc Wo Bf Bi Bc Bo, then input,
 // prevHidden, prevCell for the batch-2 single-step scenario.
 func cellBase() [][]float32 {
@@ -86,23 +78,13 @@ func TestLSTMCellForwardPinAndGradCheck(t *testing.T) {
 	}
 	analytic := append(cellGrads(cell), x.Grad.Data, ph.Grad.Data, pc.Grad.Data)
 
-	// Finding (pinned, not fixed): the candidate gate's gradient
-	// is wrong. Backward computes gradCct * (1 - tanh(cct)^2) —
-	// tensor.OneMinusSquareTanh applies tanh to its argument —
-	// but c.cct is ALREADY the tanh output, so the true factor
-	// is (1 - cct^2). The error grows with |cct|: here Bc[0]
-	// comes out 0.16054 against a finite-difference 0.15134
-	// (~6% high), while smaller elements stay within tolerance.
-	// Everything downstream of gradCct_linear (Wc, Bc, and the
-	// input / prev-hidden gradients) is therefore pinned to the
-	// recorded analytic values instead of gradient-checked; the
-	// remaining slices (both sigmoid gates, the output gate,
-	// prevCell) are gradient-checked normally.
-	requireGradSlices(t, "lstmcell (clean slices)", base, loss, analytic, []int{0, 1, 3, 4, 5, 7, 10})
-	requireClose(t, "lstmcell grad Wc (pinned)", cell.Wc.Grad.Data, pinCellGradWc, 1e-5)
-	requireClose(t, "lstmcell grad Bc (pinned)", cell.Bc.Grad.Data, pinCellGradBc, 1e-5)
-	requireClose(t, "lstmcell grad input (pinned)", x.Grad.Data, pinCellGradInput, 1e-5)
-	requireClose(t, "lstmcell grad prevHidden (pinned)", ph.Grad.Data, pinCellGradPrevHidden, 1e-5)
+	// Every slice is gradient-checked, the candidate gate's
+	// included. (Finding, fixed 2026-12-07: Backward used to
+	// compute gradCct * (1 - tanh(cct)^2) — OneMinusSquareTanh
+	// applies tanh to its argument — but c.cct is ALREADY the
+	// tanh output, so Bc[0] came out ~6% high. The factor is
+	// now (1 - cct^2), as it should be.)
+	requireGrad(t, "lstmcell", base, loss, analytic)
 }
 
 // Single-step (2D) LSTM with one layer must reproduce the bare
@@ -147,24 +129,15 @@ func TestLSTMSingleStep(t *testing.T) {
 		l.GetSingleStepInputGrad().Data,
 		l.GetSingleStepPrevHiddenGrad().Data,
 		l.GetSingleStepPrevCellGrad().Data)
-	// Same split as the bare-cell test: the single-step path
-	// calls LSTMCell.Backward directly, so the candidate-gate
-	// finding applies here too — clean slices gradient-checked,
-	// candidate-affected slices pinned (to the same values: the
-	// two paths agree exactly).
-	requireGradSlices(t, "lstm 2d (clean slices)", base, loss, analytic, []int{0, 1, 3, 4, 5, 7, 10})
-	requireClose(t, "lstm 2d grad Wc (pinned)", l.Cells[0][0].Wc.Grad.Data, pinCellGradWc, 1e-5)
-	requireClose(t, "lstm 2d grad Bc (pinned)", l.Cells[0][0].Bc.Grad.Data, pinCellGradBc, 1e-5)
-	requireClose(t, "lstm 2d grad input (pinned)", l.GetSingleStepInputGrad().Data, pinCellGradInput, 1e-5)
-	requireClose(t, "lstm 2d grad prevHidden (pinned)", l.GetSingleStepPrevHiddenGrad().Data, pinCellGradPrevHidden, 1e-5)
+	// The single-step path calls LSTMCell.Backward directly,
+	// so the full check from the bare-cell test applies here
+	// too — and the two paths agree exactly.
+	requireGrad(t, "lstm 2d", base, loss, analytic)
 }
 
 // Sequence (3D) LSTM: forward pin, and a BPTT gradient check
 // over the shared cell weights and the sequence input. BPTT
-// calls the same LSTMCell.Backward, so the candidate-gate
-// finding applies in principle; in this scenario the candidate
-// activations are small enough that every element still agrees
-// with finite differences inside the stated tolerance.
+// calls the same LSTMCell.Backward.
 func TestLSTMSequence(t *testing.T) {
 	// Slices: 8 cell-param slices, then seq input [1,3,3],
 	// h0 [1,2], c0 [1,2].

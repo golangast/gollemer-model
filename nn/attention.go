@@ -1009,7 +1009,13 @@ func (mha *MultiHeadCrossAttention) Inputs() []*Tensor {
 
 // propagateInputGrad hands a projection's input gradient
 // onward to the layer's input tensor, after the core's step 6
-// ran that projection's Backward.
+// ran that projection's Backward. When the projection's
+// input IS this tensor — the usual case — Linear.Backward
+// has already accumulated the gradient into input.Grad, and
+// there is nothing to hand onward: adding it again would
+// double every input gradient (the bug this fixes). The copy
+// below only matters when the layer's recorded input is a
+// different tensor than the one the projection saw.
 func (mha *MultiHeadCrossAttention) propagateInputGrad(input *Tensor, lin *Linear) {
 	if input == nil {
 		return
@@ -1017,11 +1023,12 @@ func (mha *MultiHeadCrossAttention) propagateInputGrad(input *Tensor, lin *Linea
 	if input.Grad == nil {
 		input.Grad = NewTensor(input.Shape, make([]float32, len(input.Data)), false)
 	}
-	if lin.Input() != nil && lin.Input().Grad != nil {
-		lg := lin.Input().Grad
-		if len(lg.Data) == len(input.Grad.Data) {
-			safeAccumulate(input.Grad.Data, lg.Data)
-		}
+	src := lin.Input()
+	if src == nil || src.Grad == nil || src == input {
+		return
+	}
+	if len(src.Grad.Data) == len(input.Grad.Data) {
+		safeAccumulate(input.Grad.Data, src.Grad.Data)
 	}
 }
 

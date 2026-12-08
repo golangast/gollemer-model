@@ -1,7 +1,6 @@
 package nn
 
 import (
-	"math"
 	"testing"
 
 	. "github.com/golangast/gollemer-model/tensor"
@@ -84,15 +83,15 @@ func TestMultiHeadCrossAttentionParamGradCheck(t *testing.T) {
 	}, analytic)
 }
 
-// Finding (pinned, not fixed): the gradients Backward leaves on
-// the query, key and value inputs are exactly TWICE the true
-// gradient. Backward first lets each projection's
-// Linear.Backward accumulate dInput into the input tensor's
-// Grad, then adds the same tensor's Grad onto itself
-// (safeAccumulate(mha.queryTensor.Grad.Data, qlg.Data) where qlg
-// IS queryTensor.Grad). This test pins the factor of 2 so a fix
-// — or a change in the factor — is caught deliberately.
-func TestMultiHeadCrossAttentionInputGradsDoubled(t *testing.T) {
+// The gradients Backward leaves on the query, key and value
+// inputs, checked against finite differences. (Finding,
+// fixed 2026-12-07: these used to be exactly TWICE the true
+// gradient — Backward let each projection's Linear.Backward
+// accumulate dInput into the input tensor's Grad, then the
+// propagation step added the same tensor's Grad onto itself.
+// propagateInputGrad now skips the copy when the projection's
+// input is the very tensor it would copy into.)
+func TestMultiHeadCrossAttentionInputGradCheck(t *testing.T) {
 	base := mhcaBase()
 	c := coef(8, 9)
 	loss := func(p [][]float32) float64 {
@@ -111,28 +110,12 @@ func TestMultiHeadCrossAttentionInputGradsDoubled(t *testing.T) {
 	if err := m.Backward(tensorOf(out.Shape, c, false)); err != nil {
 		t.Fatal(err)
 	}
-	inputs := []struct {
-		name  string
-		slice int
-		grad  []float32
-	}{
-		{"query", 8, q.Grad.Data},
-		{"key", 9, k.Grad.Data},
-		{"value", 10, v.Grad.Data},
+	analytic := [][]float32{
+		m.QueryLinear.Weights.Grad.Data, m.QueryLinear.Biases.Grad.Data,
+		m.KeyLinear.Weights.Grad.Data, m.KeyLinear.Biases.Grad.Data,
+		m.ValueLinear.Weights.Grad.Data, m.ValueLinear.Biases.Grad.Data,
+		m.OutputLinear.Weights.Grad.Data, m.OutputLinear.Biases.Grad.Data,
+		q.Grad.Data, k.Grad.Data, v.Grad.Data,
 	}
-	const eps = 0.01
-	for _, tc := range inputs {
-		for j := range base[tc.slice] {
-			plus := cloneSlices(base)
-			plus[tc.slice][j] += eps
-			minus := cloneSlices(base)
-			minus[tc.slice][j] -= eps
-			numeric := (loss(plus) - loss(minus)) / (2 * eps)
-			got := float64(tc.grad[j])
-			want := 2 * numeric
-			if diff := math.Abs(got - want); diff > 5e-3+0.02*math.Abs(want) {
-				t.Errorf("mhca %s grad[%d]: analytic %v, want 2 x finite-difference %v (= %v)", tc.name, j, got, numeric, want)
-			}
-		}
-	}
+	requireGradSlices(t, "mhca inputs", base, loss, analytic, []int{8, 9, 10})
 }

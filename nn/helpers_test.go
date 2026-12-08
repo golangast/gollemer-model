@@ -118,9 +118,8 @@ func requireGrad(t *testing.T, name string, base [][]float32, loss func(p [][]fl
 }
 
 // requireGradSlices is requireGrad restricted to the named
-// slice indices — used where part of a layer's Backward is
-// pinned instead of checked (see the LSTMCell candidate-gate
-// finding in lstm_test.go).
+// slice indices — used where one test checks a layer's input
+// gradients and another checks its parameters.
 func requireGradSlices(t *testing.T, name string, base [][]float32, loss func(p [][]float32) float64, analytic [][]float32, idxs []int) {
 	t.Helper()
 	sub := make([][]float32, len(idxs))

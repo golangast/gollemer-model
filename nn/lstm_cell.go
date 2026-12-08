@@ -414,8 +414,20 @@ func (c *LSTMCell) Backward(gradHt, gradCt *Tensor) error {
 	if err != nil {
 		return err
 	}
-	// tanh'(x) = 1 - tanh(x)^2
-	gradCct_linear, err := gradCct.OneMinusSquareTanh(c.cct)
+	// tanh'(x) = 1 - tanh(x)^2 — and c.cct already IS
+	// tanh(x), the candidate gate's output, so the factor is
+	// (1 - cct^2) applied to cct itself. (OneMinusSquareTanh
+	// would tanh cct a second time; it is only correct for
+	// the pre-activation, as with c.ct above.)
+	cctSq, err := c.cct.Mul(c.cct)
+	if err != nil {
+		return err
+	}
+	derivData := make([]float32, len(cctSq.Data))
+	for i, v := range cctSq.Data {
+		derivData[i] = 1 - v
+	}
+	gradCct_linear, err := gradCct.Mul(NewTensor(c.cct.Shape, derivData, false))
 	if err != nil {
 		return err
 	}
